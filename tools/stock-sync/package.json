@@ -1,0 +1,13 @@
+{
+  "name": "n2-stock-sync",
+  "private": true,
+  "type": "module",
+  "description": "Supplier stock CSV → Supabase products.stock_status sync (Node >= 20, no runtime deps).",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node sync-stock.mjs",
+    "test": "bun test"
+  }
+}

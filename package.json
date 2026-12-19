@@ -19,7 +19,8 @@
     "test:reglookup": "bun ./scripts/test-reglookup.ts",
     "test:account": "bun ./scripts/test-account.ts",
     "test:wheel-pricing": "bun ./scripts/test-wheel-pricing.ts",
-    "test:facets": "bun ./scripts/test-catalogue-facets.ts"
+    "test:facets": "bun ./scripts/test-catalogue-facets.ts",
+    "test:stock-sync": "bun test tools/stock-sync"
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.1.0",
