@@ -2,7 +2,10 @@
 # The site is statically prerendered by export-netlify.ts into dist-netlify/
 # (which is gitignored, so Netlify must build it here).
 [build]
-  command = "npm install -g bun@1.4.3 && bun install --frozen-lockfile && bun run build && bun ./export-netlify.ts"
+  # Netlify's preinstalled bun is older than our bun.lock (lockfileVersion 2),
+  # so pin bun 1.4.3 and force it to the FRONT of PATH before anything runs —
+  # the previous `npm i -g bun` alone left the system bun first in PATH.
+  command = "npm install -g bun@1.4.3 && export PATH=\"$(npm prefix -g)/bin:$PATH\" && echo \"bun $(bun --version) node $(node --version)\" && bun install --frozen-lockfile && bun run build && bun ./export-netlify.ts"
   publish = "dist-netlify"
 
 # No Supabase env is required: the site falls back to sample data when
