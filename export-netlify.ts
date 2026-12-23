@@ -22,11 +22,12 @@
  *    routes), robots.txt (blocks /admin) and README-NETLIFY.md.
  *  - GENERATES the same-origin reg-lookup proxy function
  *    (dist-netlify/netlify/functions/reglookup.js) from the keyless template in
- *    scripts/reglookup-function.js, INLINING the provider key from the build
- *    environment. That is the ONLY file in the export that carries the key, and
- *    the key never reaches the client bundle — the build strips it from the
+ *    scripts/reglookup-function.js. The function reads the provider key from its
+ *    RUNTIME environment: this folder is the publish directory, so everything in
+ *    it (the function source included) is publicly downloadable. NO file in the
+ *    export carries the key — the build strips it from the
  *    Vite env (vite.config.ts) and this script refuses to export if it ever
- *    shows up in a shipped HTML/JS/CSS file.
+ *    shows up in any exported text file.
  *  - With NO provider key in the environment the proxy is skipped (the site
  *    stays in honest demo mode); the export still succeeds.
  *
@@ -51,8 +52,8 @@ const OUT = path.join(SITE_DIR, "dist-netlify");
 const PUBLIC_HOST = "https://n2wheels.co.uk";
 
 // ── Same-origin reg-lookup proxy (Netlify Function) ─────────────────────────
-// The provider key is inlined into the GENERATED function at export time from
-// the build environment — never committed, never in the client bundle.
+// The GENERATED function reads the provider key from process.env at runtime —
+// never committed, never written to the export, never in the client bundle.
 const REG_LOOKUP_KEY_ENV = "VITE_REG_LOOKUP_KEY";
 const REG_LOOKUP_KEY_PLACEHOLDER = "__N2_REG_LOOKUP_KEY__";
 const REG_LOOKUP_FUNCTION_TEMPLATE = path.join(SITE_DIR, "scripts", "reglookup-function.js");
@@ -131,9 +132,9 @@ async function prerender(route: string): Promise<void> {
 }
 
 /**
- * The provider key for this build, or undefined. Read here (build time) and
- * INLINED into the generated function — it is never logged, never returned and
- * never written anywhere else in the export.
+ * The provider key for this build, or undefined. Used only to decide whether to
+ * generate the proxy and to assert the key is absent from the export — it is
+ * never logged and never written to any file.
  */
 function regLookupKey(): string | undefined {
   const raw = process.env[REG_LOOKUP_KEY_ENV];
@@ -160,28 +161,30 @@ async function emitRegLookupProxyFunction(key: string | undefined): Promise<void
     console.log("  ! no provider key in the build env — reg-lookup proxy NOT generated (honest demo mode)");
     return;
   }
-  const source = template.split(REG_LOOKUP_KEY_PLACEHOLDER).join(JSON.stringify(key).slice(1, -1));
-  if (source.includes(REG_LOOKUP_KEY_PLACEHOLDER) || !source.includes(key)) {
+  // Swap the quoted placeholder for a runtime env read; never write the key.
+  const source = template.replace(
+    `"${REG_LOOKUP_KEY_PLACEHOLDER}"`,
+    `process.env.${REG_LOOKUP_KEY_ENV} || ""`,
+  );
+  if (source.includes(REG_LOOKUP_KEY_PLACEHOLDER) || source.includes(key)) {
     throw new Error(
-      "SECURITY: the generated reg-lookup proxy did not receive the provider key cleanly — refusing to export.",
+      "SECURITY: the generated reg-lookup proxy is not reading its key from the environment — refusing to export.",
     );
   }
   await mkdir(path.dirname(REG_LOOKUP_FUNCTION_OUT), { recursive: true });
   await writeFile(REG_LOOKUP_FUNCTION_OUT, source, "utf8");
-  console.log(`  ✓ ${REG_LOOKUP_FUNCTION_REL} (key inlined from ${REG_LOOKUP_KEY_ENV}, not printed)`);
+  console.log(`  ✓ ${REG_LOOKUP_FUNCTION_REL} (reads ${REG_LOOKUP_KEY_ENV} at runtime)`);
 }
 
 /**
- * HARD GUARD: no shipped text file may contain the provider key. The proxy
- * function is the single, deliberate exception (it is server-side code that
- * Netlify never serves as a static file).
+ * HARD GUARD: no exported text file may contain the provider key — including
+ * the proxy function, whose source is served from the publish directory.
  */
 async function assertKeyNotShipped(key: string | undefined): Promise<void> {
   if (!key) return;
   const offenders: string[] = [];
   for (const f of await readdir(OUT, { recursive: true })) {
     const rel = String(f).split(path.sep).join("/");
-    if (rel === REG_LOOKUP_FUNCTION_REL) continue;
     if (!TEXT_EXT.some((e) => rel.endsWith(e))) continue;
     const text = (await readFile(path.join(OUT, String(f)))).toString("utf8");
     if (text.includes(key)) offenders.push(rel);
@@ -191,7 +194,7 @@ async function assertKeyNotShipped(key: string | undefined): Promise<void> {
       `SECURITY: the provider key appears in shipped file(s) — refusing to export:\n  ${offenders.join("\n  ")}`,
     );
   }
-  console.log("  ✓ provider key absent from every shipped HTML/JS/CSS file");
+  console.log("  ✓ provider key absent from every exported text file");
 }
 
 async function main() {
@@ -295,8 +298,8 @@ it as-is: no Node server, no build step, works on the free tier.
 - \`assets/\` — hashed client JS/CSS (\`/assets/...\`)
 - \`images/\` — product & category imagery (\`/images/...\`)
 - \`netlify/functions/reglookup.js\` — the same-origin registration-lookup
-  **proxy** (server-side; the only file that carries the provider key, which the
-  export inlines from the build environment). The site calls
+  **proxy** (server-side; reads the provider key from the \`VITE_REG_LOOKUP_KEY\`
+  environment variable at runtime, so set that on the Netlify project). The site calls
   \`/api/reglookup/{VRM}\`; \`_redirects\` rewrites that to this function.
 - \`netlify.toml\` — publish directory = \`.\` and the functions directory
 - \`_redirects\` — the \`/api/reglookup/*\` rewrite, then the SPA fallback
