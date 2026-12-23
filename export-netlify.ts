@@ -173,6 +173,13 @@ async function emitRegLookupProxyFunction(key: string | undefined): Promise<void
   }
   await mkdir(path.dirname(REG_LOOKUP_FUNCTION_OUT), { recursive: true });
   await writeFile(REG_LOOKUP_FUNCTION_OUT, source, "utf8");
+  // The function is CommonJS but the repo's package.json says "type": "module";
+  // Netlify refuses to bundle it unless the closest package.json agrees.
+  await writeFile(
+    path.join(path.dirname(REG_LOOKUP_FUNCTION_OUT), "package.json"),
+    `${JSON.stringify({ type: "commonjs" }, null, 2)}\n`,
+    "utf8",
+  );
   console.log(`  ✓ ${REG_LOOKUP_FUNCTION_REL} (reads ${REG_LOOKUP_KEY_ENV} at runtime)`);
 }
 
