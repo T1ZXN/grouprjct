@@ -8,23 +8,14 @@
  * its OWN path — `/api/reglookup/{VRM}` — and this function makes the upstream
  * call SERVER-SIDE, where the provider key lives.
  *
- * The key is NEVER in the client bundle. HOW IT GETS IN, EXACTLY:
- * `bun ./export-netlify.ts` reads this file as a TEMPLATE and substitutes the
- * one placeholder token in the `INLINE_API_KEY` assignment below (the all-caps
- * N2 placeholder wrapped in double underscores) with the value of the build-env
- * variable `VITE_REG_LOOKUP_KEY` (export-netlify.ts: REG_LOOKUP_KEY_ENV +
- * emitRegLookupProxyFunction; JSON-string escaped). The export refuses to run
- * unless the token appears exactly once and is gone from the emitted file, so
- * the key can only ever land in that one assignment. It therefore exists ONLY
- * in the emitted copy the export writes to
- * `dist-netlify/netlify/functions/reglookup.js` — a server-side function Netlify
- * never serves as a static file — and never in this repo file, in any client
- * asset, or in any deployed artifact kept under version control. This committed
- * template keeps the placeholder below, so the copy in the repo carries no key
- * at all — it honestly reports "not configured" (503) instead of leaking or
- * inventing anything. That is also why this file lives in `scripts/` rather than
- * in a `netlify/functions/` directory in the repo: it must never be deployed
- * as-is.
+ * The key is NEVER in the client bundle or in any exported file.
+ * `bun ./export-netlify.ts` reads this file as a TEMPLATE and replaces the one
+ * quoted placeholder in the `INLINE_API_KEY` assignment below with a runtime
+ * read of `process.env.VITE_REG_LOOKUP_KEY`. The emitted copy sits inside the
+ * publish directory and is therefore publicly downloadable, so it must never
+ * hold the key itself. This committed template keeps the placeholder, so as-is
+ * it honestly reports "not configured" (503). That is also why it lives in
+ * `scripts/` rather than in a `netlify/functions/` directory in the repo.
  *
  * HONESTY CONTRACT (never relax)
  *   • a plate is NEVER turned into a guessed vehicle — every failure path
@@ -45,7 +36,7 @@
 "use strict";
 
 /**
- * The provider key, inlined at export time (JSON-string escaped). The committed
+ * The provider key; the export swaps this for a runtime env read. The committed
  * placeholder NEVER counts as a key: a placeholder/empty value means
  * "not configured" and the handler answers 503 without calling anything.
  */

@@ -9,7 +9,7 @@
   publish = "dist-netlify"
 
 # No Supabase env is required: the site falls back to sample data when
-# SUPABASE_URL / SUPABASE_ANON_KEY are absent, so it deploys regardless.
+# VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY are absent, so it deploys regardless.
 # Add those two under Netlify → Site settings → Environment when going live
 # with the real catalogue.
 
@@ -22,3 +22,6 @@
 # (mirrors the generated export toml, which pins NODE_VERSION=20 for zips).
 [build.environment]
   NODE_VERSION = "20"
+  # Both values are public by design (Vite inlines them into browser code), so
+  # secret scanning must not fail the build on them. Never add real keys here.
+  SECRETS_SCAN_OMIT_KEYS = "VITE_SUPABASE_URL,VITE_CHECKOUT_URL"
