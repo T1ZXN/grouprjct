@@ -1,0 +1,5 @@
+# Netlify's build image runs mise for tool versions; without this it installs
+# its default bun (1.3.12), which rejects our bun.lock (lockfileVersion 2,
+# written by bun 1.4.x) and falls back to unversioned resolution that fails.
+[tools]
+bun = "1.4.3"
