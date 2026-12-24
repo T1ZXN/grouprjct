@@ -286,18 +286,18 @@ function createRegLookupProxyHandler(options) {
   return { handle: handle, normaliseVrm: normaliseVrm };
 }
 
-/** Netlify entry point (legacy CommonJS handler: event/context -> response). */
+/** Netlify entry point (ESM named exports: event/context -> response). */
 async function handler(event, context) {
   return createRegLookupProxyHandler({}).handle(event);
 }
 
-module.exports = {
-  createRegLookupProxyHandler: createRegLookupProxyHandler,
-  handler: handler,
-  INLINE_API_KEY: INLINE_API_KEY,
-  UPSTREAM_BASE_URL: UPSTREAM_BASE_URL,
-  UPSTREAM_AUTH_HEADER: UPSTREAM_AUTH_HEADER,
-  PROXY_MARKER: PROXY_MARKER,
-  normaliseVrm: normaliseVrm,
-  realKey: realKey,
+export {
+  createRegLookupProxyHandler,
+  handler,
+  INLINE_API_KEY,
+  UPSTREAM_BASE_URL,
+  UPSTREAM_AUTH_HEADER,
+  PROXY_MARKER,
+  normaliseVrm,
+  realKey,
 };
