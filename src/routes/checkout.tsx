@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useBasket } from "~/components/BasketProvider";
@@ -12,6 +12,7 @@ import {
   orderFromBasket,
   orderSummaryText,
   startCheckout,
+  validateCheckout,
 } from "~/lib/checkout";
 import type {
   CheckoutCustomer,
@@ -19,6 +20,10 @@ import type {
   CheckoutValidationErrors,
 } from "~/lib/checkout";
 import { registerStripeCheckoutProvider } from "~/lib/checkout-stripe";
+import {
+  probeCheckoutAvailability,
+  requestCheckoutSession,
+} from "~/lib/checkout-api";
 import type { BasketLine } from "~/lib/basket";
 import { formatGBP } from "~/lib/pricing";
 
@@ -34,19 +39,23 @@ registerStripeCheckoutProvider();
 
 /**
  * /checkout — order summary + UK delivery details, behind the payment seam
- * (src/lib/checkout.ts).
+ * (src/lib/checkout.ts) and the checkout v2 server route (POST /api/checkout).
  *
- * NO CARD FIELDS EXIST ON THIS PAGE, and it can never end on a "thank you" style
- * screen or a payment reference: the only outcomes the seam can return are
- * "redirect" (to the payment provider's own hosted page, when a checkout URL is
- * configured), "invalid" (basket or details need fixing) and "handoff" (the
- * honest default — the order is prepared as an email to our team because the
- * site has no payment configuration).
+ * NO CARD FIELDS EXIST ON THIS PAGE: card details are only ever entered on
+ * Stripe's own secure Checkout page.
  *
- * When the site CAN take a payment, the notice below states plainly what is
- * really happening: the catalogue is sample data, the connected link charges a
- * fixed test amount rather than the basket total, and any confirmation comes
- * from the payment provider's own page.
+ * On submit the page:
+ *   1. validates the basket + delivery details with the seam's own rules;
+ *   2. asks OUR server (POST /api/checkout) for an exact-amount Stripe Checkout
+ *      Session — the server prices the basket from the catalogue and the
+ *      browser is sent to Stripe's hosted page at that exact total;
+ *   3. if the server can't create a session (no secret key on this build, or
+ *      Stripe refused), it falls back to the existing seam path: the configured
+ *      payment link (with its honest fixed-amount note) or the email handoff —
+ *      checkout never dead-ends.
+ *
+ * Any payment confirmation comes from the payment provider and is verified on
+ * /order/thanks; this page never claims an order or a payment.
  */
 export const Route = createFileRoute("/checkout")({
   head: () => ({
@@ -70,12 +79,27 @@ function CheckoutPage() {
   const [errors, setErrors] = useState<CheckoutValidationErrors>({});
   const [outcome, setOutcome] = useState<CheckoutOutcome | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  // True once the server reports it can create real Checkout Sessions (a usable
+  // STRIPE_SECRET_KEY is configured). Probed once on mount; the build-config
+  // provider copy stays in force until then.
+  const [serverCheckout, setServerCheckout] = useState(false);
 
   // Resolved from the build env: with a checkout URL configured this is the
   // registered hosted-checkout provider; with nothing configured it is the
   // honest email-handoff provider (see src/lib/checkout.ts).
   const provider = getCheckoutProvider();
   const order = useMemo(() => orderFromBasket(lines), [lines]);
+  const canPay = provider.canTakePayment || serverCheckout;
+
+  useEffect(() => {
+    let alive = true;
+    probeCheckoutAvailability().then((configured) => {
+      if (alive && configured === true) setServerCheckout(true);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const setField = (field: keyof CheckoutCustomer) => (value: string) => {
     setCustomer((c) => ({ ...c, [field]: value }));
@@ -87,19 +111,39 @@ function CheckoutPage() {
     if (submitting) return;
     setSubmitting(true);
     try {
+      // 1. The seam's validation rules run first — an empty basket or bad
+      //    details never reach a payment provider.
+      const invalid = validateCheckout(order, customer);
+      if (Object.keys(invalid).length > 0) {
+        setOutcome(null);
+        setErrors(invalid);
+        return;
+      }
+      setErrors({});
+      // 2. Real-money path: our server creates an exact-amount Stripe Checkout
+      //    Session for this basket and the browser is sent to Stripe's own
+      //    secure page.
+      const session = await requestCheckoutSession(lines);
+      if (session && session.ok && session.url) {
+        const sessionUrl = session.url;
+        if (typeof window !== "undefined") window.location.href = sessionUrl;
+        return;
+      }
+      // 3. Fallback: keep the existing provider path — the configured payment
+      //    link (whose honest fixed-amount note is shown with the redirect
+      //    outcome below) or the email handoff. Checkout never dead-ends.
       const result = await startCheckout({ order, customer });
       setOutcome(result);
       if (result.status === "invalid") {
         setErrors(result.errors);
         return;
       }
-      setErrors({});
       if (typeof window === "undefined") return;
       if (result.status === "redirect") {
         // The redirect outcome is shown to the customer (see PaymentNotice):
-        // this page deliberately does NOT yank the browser to the payment
-        // provider on submit, so the honest note from the provider config — the
-        // catalogue is sample data and the connected page charges a fixed demo
+        // this page deliberately does NOT yank the browser to the payment link
+        // on submit, so the honest note from the provider config — the
+        // catalogue is sample data and the connected link charges a fixed demo
         // amount, not the basket total — is read here, and the customer makes
         // the final click themselves.
         return;
@@ -119,13 +163,13 @@ function CheckoutPage() {
           Checkout
         </h1>
         <p className="mt-3 max-w-2xl text-sm leading-relaxed text-steel">
-          {provider.canTakePayment
+          {canPay
             ? "Enter your UK delivery details, then complete the payment on our payment provider's own secure page. We confirm availability, the exact fitment for your vehicle and delivery with you directly. All catalogue items are sample data — no live stock is claimed."
             : "Enter your UK delivery details and we will confirm availability, the exact fitment for your vehicle, delivery and payment with you. All catalogue items are sample data — no live stock is claimed."}
         </p>
 
         <PaymentNotice
-          canTakePayment={provider.canTakePayment}
+          canTakePayment={canPay}
           label={provider.label}
           amountNote={provider.amountNote}
           outcome={outcome}
@@ -223,11 +267,11 @@ function CheckoutPage() {
                   >
                     {submitting
                       ? "Please wait…"
-                      : provider.canTakePayment
+                      : canPay
                         ? "Continue to secure payment"
                         : "Prepare order email"}
                   </button>
-                  {!provider.canTakePayment && (
+                  {!canPay && (
                     <p className="mt-2 text-xs leading-relaxed text-steel">
                       Nothing is sent automatically: this opens your email app
                       with your order and delivery details ready to send to{" "}
@@ -287,9 +331,11 @@ function PaymentNotice({
         <>
           <p className="mt-1.5 text-sm leading-relaxed text-steel">
             Continuing will take you to our payment provider&apos;s own secure
-            checkout page to pay. No card details are entered on this website.
+            checkout page to pay. When you continue, the card payment is taken
+            for the exact total shown in your order summary; no card details are
+            entered on this website.
           </p>
-          {amountNote ? (
+          {outcome?.status === "redirect" && amountNote ? (
             <p
               data-demo-payment-note="true"
               className="mt-3 rounded-lg border border-white/10 bg-night/70 p-3.5 text-sm leading-relaxed text-white"
