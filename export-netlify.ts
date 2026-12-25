@@ -63,6 +63,17 @@ const REG_LOOKUP_PROXY_ROUTE = "/api/reglookup";
 /** Text files a shipped key could hide in (images/fonts are skipped). */
 const TEXT_EXT = [".html", ".js", ".mjs", ".cjs", ".css", ".json", ".txt", ".toml", ".md", ".xml", ".map"];
 
+// ── Checkout v2 API (Netlify Function) ──────────────────────────────────────
+// The checkout endpoint is bundled from the SAME TypeScript the dev server
+// route uses (src/routes/api/checkout.ts → src/lib/checkout-http.ts) so there
+// is one implementation. NOTHING secret is inlined: the function reads
+// STRIPE_SECRET_KEY from the Netlify runtime environment per request.
+const CHECKOUT_FUNCTION_ENTRY = path.join(SITE_DIR, "scripts", "checkout-function-entry.ts");
+const CHECKOUT_FUNCTION_REL = "netlify/functions/checkout.js";
+const CHECKOUT_FUNCTION_OUT_DIR = path.join(OUT, "netlify", "functions");
+/** Same-origin route the site calls; rewritten to the function in _redirects. */
+const CHECKOUT_API_ROUTE = "/api/checkout";
+
 // Sandbox preview host in rendered output (canonical / JSON-LD / og URLs) is
 // rewritten to the real domain. Matches https://<label>.ctonew.app (and bare
 // sandbox hostnames), not arbitrary domains.
@@ -77,6 +88,7 @@ const TOP_LEVEL = [
   "/accessories",
   "/basket",
   "/checkout",
+  "/order/thanks",
   "/account",
   "/about",
   "/contact",
@@ -194,6 +206,67 @@ async function assertKeyNotShipped(key: string | undefined): Promise<void> {
   console.log("  ✓ provider key absent from every shipped HTML/JS/CSS file");
 }
 
+/**
+ * Bundle the checkout Netlify Function from the shared TypeScript (the same
+ * handler the dev-server route uses). No secret is inlined: the function reads
+ * STRIPE_SECRET_KEY from the Netlify runtime environment on each request.
+ */
+async function emitCheckoutFunction(): Promise<void> {
+  // Bun.build is available because this script always runs under Bun (the
+  // Netlify build pins bun 1.4.3; locally: `bun ./export-netlify.ts`). Typed
+  // structurally so the repo needs no @types/bun for tsc.
+  const bun = (globalThis as unknown as {
+    Bun?: {
+      build: (options: Record<string, unknown>) => Promise<{
+        success: boolean;
+        logs: unknown[];
+      }>;
+    };
+  }).Bun;
+  if (!bun) throw new Error("Bun.build is required to bundle the checkout function — run with bun.");
+  const result = await bun.build({
+    entrypoints: [CHECKOUT_FUNCTION_ENTRY],
+    format: "esm",
+    target: "node",
+    outdir: CHECKOUT_FUNCTION_OUT_DIR,
+    naming: "checkout.js",
+    tsconfig: path.join(SITE_DIR, "tsconfig.json"),
+  });
+  if (!result.success) {
+    const logs = result.logs.map((l: unknown) => String(l)).join("\n  ");
+    throw new Error(`checkout function bundle failed:\n  ${logs}`);
+  }
+  const source = await readFile(path.join(CHECKOUT_FUNCTION_OUT_DIR, "checkout.js"), "utf8");
+  if (!/\bexport\s*\{[^}]*\bhandler\b/.test(source) && !/export\s+async\s+function\s+handler/.test(source)) {
+    throw new Error("checkout function bundle does not export `handler` — refusing to export.");
+  }
+  if (/sk_live_|sk_test_|rk_live_|rk_test_/.test(source)) {
+    throw new Error("SECURITY: a Stripe secret key appears in the checkout function bundle — refusing to export.");
+  }
+  console.log(`  ✓ ${CHECKOUT_FUNCTION_REL} (bundled from src/lib/checkout-netlify.ts; key read at runtime)`);
+}
+
+/**
+ * HARD GUARD: no Stripe secret key may appear in ANY shipped file — the
+ * checkout function reads STRIPE_SECRET_KEY at runtime, so nothing in the
+ * export should ever contain a key-shaped string.
+ */
+async function assertNoStripeSecretShipped(): Promise<void> {
+  const offenders: string[] = [];
+  for (const f of await readdir(OUT, { recursive: true })) {
+    const rel = String(f).split(path.sep).join("/");
+    if (!TEXT_EXT.some((e) => rel.endsWith(e))) continue;
+    const text = (await readFile(path.join(OUT, String(f)))).toString("utf8");
+    if (/(?:sk|rk)_(?:live|test)_[A-Za-z0-9]/.test(text)) offenders.push(rel);
+  }
+  if (offenders.length) {
+    throw new Error(
+      `SECURITY: a Stripe secret key appears in shipped file(s) — refusing to export:\n  ${offenders.join("\n  ")}`,
+    );
+  }
+  console.log("  ✓ no Stripe secret key in any shipped file");
+}
+
 async function main() {
   const { demoWheels, demoTypes, demoPackages, demoAccessories } = await import("./src/data/products.ts");
   const detailPaths = [
@@ -221,6 +294,11 @@ async function main() {
   const key = regLookupKey();
   await emitRegLookupProxyFunction(key);
   await assertKeyNotShipped(key);
+
+  // Checkout v2 API (Netlify Function) — bundled from the shared TypeScript.
+  console.log("Bundling the checkout endpoint …");
+  await emitCheckoutFunction();
+  await assertNoStripeSecretShipped();
 
   // Host rewrite in exported JS chunks that embed the preview host (defence in
   // depth; only the homepage route chunk is known to contain it today).
@@ -264,6 +342,12 @@ async function main() {
 # Must stay ABOVE the catch-all below.
 ${REG_LOOKUP_PROXY_ROUTE}/*    /.netlify/functions/reglookup?vrm=:splat    200
 
+# Checkout v2 API -> Netlify Function. POST creates an exact-amount Stripe
+# Checkout Session; GET ?session_id= verifies one for /order/thanks. The Stripe
+# secret key lives only in the function runtime environment.
+${CHECKOUT_API_ROUTE}        /.netlify/functions/checkout    200
+${CHECKOUT_API_ROUTE}/*      /.netlify/functions/checkout    200
+
 # SPA fallback for unknown routes ONLY: every known route has a real
 # prerendered HTML file below, and Netlify serves files before redirects, so
 # this catch-all only kicks in for paths that don't exist on disk.
@@ -298,6 +382,13 @@ it as-is: no Node server, no build step, works on the free tier.
   **proxy** (server-side; the only file that carries the provider key, which the
   export inlines from the build environment). The site calls
   \`/api/reglookup/{VRM}\`; \`_redirects\` rewrites that to this function.
+- \`netlify/functions/checkout.js\` — the **checkout endpoint** (server-side,
+  bundled from the same code the dev route uses). \`POST /api/checkout\` creates
+  an exact-amount Stripe Checkout Session for the basket; \`GET
+  /api/checkout?session_id=\` verifies one for \`/order/thanks\`. The Stripe
+  secret key is NOT in this folder — the function reads \`STRIPE_SECRET_KEY\`
+  from the Netlify environment at request time; with no key it answers a
+  fallback flag and the UI keeps the configured payment link.
 - \`netlify.toml\` — publish directory = \`.\` and the functions directory
 - \`_redirects\` — the \`/api/reglookup/*\` rewrite, then the SPA fallback
   (\`/* /index.html 200\`) so unknown paths hydrate the app instead of 404ing
@@ -339,12 +430,14 @@ SSR handler, recopies assets/images and rewrites the preview host to
   provider key: it is server-side code (never served as a static file) and it
   logs neither the key nor the plate. With no key inlined it answers an honest
   503 and never calls the provider.
-- Checkout never takes card details and never claims an order: the only
-  outcomes are "redirect" (to a configured hosted-checkout page — the connected
-  Stripe Payment Link, set by build config, never committed to the repo),
-  "invalid" and "handoff". With no checkout URL configured, /checkout hands the
-  customer to an email enquiry and says so plainly. No success screen, order
-  number or payment confirmation exists anywhere in the export.
+- Checkout never takes card details on this site: card payment happens on
+  Stripe's own hosted Checkout page. /checkout asks the server for an
+  exact-amount Checkout Session (priced server-side from the catalogue, with the
+  £20-per-wheel delivery line); if the server has no Stripe key or Stripe
+  refuses, it falls back to the configured payment link (fixed test amount,
+  noted honestly on the page) or the email enquiry — checkout never dead-ends.
+  /order/thanks verifies the session server-side and only says a payment was
+  received when Stripe reports it as paid.
 `,
     "utf8"
   );
