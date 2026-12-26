@@ -18,6 +18,14 @@
 [functions]
   directory = "dist-netlify/netlify/functions"
 
+# The SCHEDULED order-capture poll (bundled by export-netlify.ts into
+# dist-netlify/netlify/functions/orders-poll.js): every 10 minutes it lists PAID
+# Stripe Checkout Sessions since the cursor and stores each new one in
+# public.orders with its supplier CSV. Needs STRIPE_SECRET_KEY and
+# SUPABASE_SERVICE_ROLE_KEY in the Netlify environment (see scripts/orders.sql).
+[functions."orders-poll"]
+  schedule = "*/10 * * * *"
+
 # Git-build path: pin Node so Netlify image updates cannot break the build
 # (mirrors the generated export toml, which pins NODE_VERSION=20 for zips).
 [build.environment]

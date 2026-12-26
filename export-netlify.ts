@@ -74,6 +74,22 @@ const CHECKOUT_FUNCTION_OUT_DIR = path.join(OUT, "netlify", "functions");
 /** Same-origin route the site calls; rewritten to the function in _redirects. */
 const CHECKOUT_API_ROUTE = "/api/checkout";
 
+// ── Order export (Netlify Functions) ────────────────────────────────────────
+// Two functions, both bundled from the shared TypeScript like the checkout
+// endpoint. NOTHING secret is inlined: they read STRIPE_SECRET_KEY and
+// SUPABASE_SERVICE_ROLE_KEY from the Netlify runtime environment.
+//   • orders.js      — /api/orders, the /admin orders endpoint (list, poll,
+//                      mark delivered) — admin-JWT + allow-list gated.
+//   • orders-poll.js — the SCHEDULED Stripe poll (netlify.toml schedule,
+//                      every 10 minutes): paid sessions → public.orders + CSV.
+const ORDERS_FUNCTION_ENTRY = path.join(SITE_DIR, "scripts", "orders-function-entry.ts");
+const ORDERS_FUNCTION_REL = "netlify/functions/orders.js";
+const ORDERS_API_ROUTE = "/api/orders";
+const ORDERS_POLL_FUNCTION_ENTRY = path.join(SITE_DIR, "scripts", "orders-poll-function-entry.ts");
+const ORDERS_POLL_FUNCTION_REL = "netlify/functions/orders-poll.js";
+/** Cron schedule for the order-capture poll (Netlify scheduled functions). */
+const ORDERS_POLL_SCHEDULE = "*/10 * * * *";
+
 // Sandbox preview host in rendered output (canonical / JSON-LD / og URLs) is
 // rewritten to the real domain. Matches https://<label>.ctonew.app (and bare
 // sandbox hostnames), not arbitrary domains.
@@ -207,11 +223,19 @@ async function assertKeyNotShipped(key: string | undefined): Promise<void> {
 }
 
 /**
- * Bundle the checkout Netlify Function from the shared TypeScript (the same
- * handler the dev-server route uses). No secret is inlined: the function reads
- * STRIPE_SECRET_KEY from the Netlify runtime environment on each request.
+ * Bundle ONE Netlify Function from shared TypeScript (the same handler the
+ * dev-server route uses). No secret is inlined: the functions read
+ * STRIPE_SECRET_KEY / SUPABASE_SERVICE_ROLE_KEY from the Netlify runtime
+ * environment on each request.
  */
-async function emitCheckoutFunction(): Promise<void> {
+async function emitBundledFunction(opts: {
+  entry: string;
+  /** File name inside netlify/functions, e.g. "orders.js". */
+  name: string;
+  rel: string;
+  /** Where the code lives (for the log line). */
+  source: string;
+}): Promise<void> {
   // Bun.build is available because this script always runs under Bun (the
   // Netlify build pins bun 1.4.3; locally: `bun ./export-netlify.ts`). Typed
   // structurally so the repo needs no @types/bun for tsc.
@@ -223,27 +247,27 @@ async function emitCheckoutFunction(): Promise<void> {
       }>;
     };
   }).Bun;
-  if (!bun) throw new Error("Bun.build is required to bundle the checkout function — run with bun.");
+  if (!bun) throw new Error(`Bun.build is required to bundle ${opts.name} — run with bun.`);
   const result = await bun.build({
-    entrypoints: [CHECKOUT_FUNCTION_ENTRY],
+    entrypoints: [opts.entry],
     format: "esm",
     target: "node",
     outdir: CHECKOUT_FUNCTION_OUT_DIR,
-    naming: "checkout.js",
+    naming: opts.name,
     tsconfig: path.join(SITE_DIR, "tsconfig.json"),
   });
   if (!result.success) {
     const logs = result.logs.map((l: unknown) => String(l)).join("\n  ");
-    throw new Error(`checkout function bundle failed:\n  ${logs}`);
+    throw new Error(`${opts.name} bundle failed:\n  ${logs}`);
   }
-  const source = await readFile(path.join(CHECKOUT_FUNCTION_OUT_DIR, "checkout.js"), "utf8");
+  const source = await readFile(path.join(CHECKOUT_FUNCTION_OUT_DIR, opts.name), "utf8");
   if (!/\bexport\s*\{[^}]*\bhandler\b/.test(source) && !/export\s+async\s+function\s+handler/.test(source)) {
-    throw new Error("checkout function bundle does not export `handler` — refusing to export.");
+    throw new Error(`${opts.name} bundle does not export \`handler\` — refusing to export.`);
   }
   if (/sk_live_|sk_test_|rk_live_|rk_test_/.test(source)) {
-    throw new Error("SECURITY: a Stripe secret key appears in the checkout function bundle — refusing to export.");
+    throw new Error(`SECURITY: a Stripe secret key appears in the ${opts.name} bundle — refusing to export.`);
   }
-  console.log(`  ✓ ${CHECKOUT_FUNCTION_REL} (bundled from src/lib/checkout-netlify.ts; key read at runtime)`);
+  console.log(`  ✓ ${opts.rel} (bundled from ${opts.source}; keys read at runtime)`);
 }
 
 /**
@@ -297,7 +321,27 @@ async function main() {
 
   // Checkout v2 API (Netlify Function) — bundled from the shared TypeScript.
   console.log("Bundling the checkout endpoint …");
-  await emitCheckoutFunction();
+  await emitBundledFunction({
+    entry: CHECKOUT_FUNCTION_ENTRY,
+    name: "checkout.js",
+    rel: CHECKOUT_FUNCTION_REL,
+    source: "src/lib/checkout-netlify.ts",
+  });
+
+  // Order export: the /admin orders endpoint + the SCHEDULED Stripe poll.
+  console.log("Bundling the order-export functions …");
+  await emitBundledFunction({
+    entry: ORDERS_FUNCTION_ENTRY,
+    name: "orders.js",
+    rel: ORDERS_FUNCTION_REL,
+    source: "src/lib/order-export-netlify.ts",
+  });
+  await emitBundledFunction({
+    entry: ORDERS_POLL_FUNCTION_ENTRY,
+    name: "orders-poll.js",
+    rel: ORDERS_POLL_FUNCTION_REL,
+    source: "src/lib/order-poll-netlify.ts",
+  });
   await assertNoStripeSecretShipped();
 
   // Host rewrite in exported JS chunks that embed the preview host (defence in
@@ -326,6 +370,13 @@ async function main() {
 [functions]
   directory = "netlify/functions"
 
+# The SCHEDULED order-capture poll: every 10 minutes it lists PAID Stripe
+# Checkout Sessions since the cursor, stores each new one in public.orders with
+# its 12-column supplier CSV. Needs STRIPE_SECRET_KEY + SUPABASE_SERVICE_ROLE_KEY
+# in the Netlify function runtime environment.
+[functions."orders-poll"]
+  schedule = "${ORDERS_POLL_SCHEDULE}"
+
 # SPA fallback + the /api/reglookup rewrite live in _redirects (kept separate
 # from netlify.toml on purpose — Netlify errors if the same rule is defined in
 # both places).
@@ -347,6 +398,12 @@ ${REG_LOOKUP_PROXY_ROUTE}/*    /.netlify/functions/reglookup?vrm=:splat    200
 # secret key lives only in the function runtime environment.
 ${CHECKOUT_API_ROUTE}        /.netlify/functions/checkout    200
 ${CHECKOUT_API_ROUTE}/*      /.netlify/functions/checkout    200
+
+# Admin orders endpoint -> Netlify Function (list orders, poll Stripe now, mark
+# delivered). Every call carries the signed-in admin's Supabase token and is
+# checked against the admin allow-list server-side.
+${ORDERS_API_ROUTE}        /.netlify/functions/orders    200
+${ORDERS_API_ROUTE}/*      /.netlify/functions/orders    200
 
 # SPA fallback for unknown routes ONLY: every known route has a real
 # prerendered HTML file below, and Netlify serves files before redirects, so
@@ -389,6 +446,17 @@ it as-is: no Node server, no build step, works on the free tier.
   secret key is NOT in this folder — the function reads \`STRIPE_SECRET_KEY\`
   from the Netlify environment at request time; with no key it answers a
   fallback flag and the UI keeps the configured payment link.
+- \`netlify/functions/orders.js\` — the **admin orders endpoint**
+  (\`/api/orders\`): lists stored orders, runs the Stripe poll on demand and
+  marks an order delivered to the supplier. Every call must carry the signed-in
+  admin's Supabase token and the account must be on the admin allow-list
+  (\`VITE_ADMIN_EMAILS\`); the service-role key stays in the runtime environment.
+- \`netlify/functions/orders-poll.js\` — the **scheduled order capture**
+  (\`schedule = "${ORDERS_POLL_SCHEDULE}"\` in netlify.toml): every 10 minutes it
+  lists PAID Stripe Checkout Sessions since the cursor, stores each new one in
+  \`public.orders\` with its 12-column supplier CSV, and skips sessions already
+  stored. Needs \`STRIPE_SECRET_KEY\` and \`SUPABASE_SERVICE_ROLE_KEY\` in the
+  Netlify environment (plus the \`scripts/orders.sql\` table).
 - \`netlify.toml\` — publish directory = \`.\` and the functions directory
 - \`_redirects\` — the \`/api/reglookup/*\` rewrite, then the SPA fallback
   (\`/* /index.html 200\`) so unknown paths hydrate the app instead of 404ing
