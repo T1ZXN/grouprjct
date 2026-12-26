@@ -16,6 +16,7 @@
     "test:basket": "bun ./scripts/test-basket.ts",
     "test:checkout": "bun ./scripts/test-checkout.ts",
     "test:checkout-v2": "bun test scripts/checkout-session.test.ts",
+    "test:order-export": "bun test scripts/order-export.test.ts",
     "format": "prettier --write .",
     "test:reglookup": "bun ./scripts/test-reglookup.ts",
     "test:account": "bun ./scripts/test-account.ts",

@@ -41,6 +41,7 @@ import {
 import { importToCatalogue, importWroteAnything } from "~/lib/importPersistence";
 import type { ImportCatalogueResult } from "~/lib/importPersistence";
 import { adminAccessVerdict, readAdminAllowList } from "~/lib/adminAccess";
+import AdminOrders from "~/components/AdminOrders";
 
 export const Route = createFileRoute("/admin")({
   head: () => ({
@@ -53,7 +54,7 @@ export const Route = createFileRoute("/admin")({
   component: AdminPage,
 });
 
-type Tab = "pricing" | "products" | "import";
+type Tab = "pricing" | "products" | "import" | "orders";
 type MappedProduct = Wheel | Tyre | WheelPackage | Accessory;
 
 /** Catalogue lines expose supplierId except WheelPackage (packages use id). */
@@ -675,6 +676,7 @@ function AdminDashboard({ onSignOut }: { onSignOut: () => void }) {
           {tabBtn("pricing", "Pricing settings")}
           {tabBtn("products", "Products")}
           {tabBtn("import", "Import")}
+          {tabBtn("orders", "Orders")}
         </div>
 
         {message && (
@@ -1285,6 +1287,8 @@ function AdminDashboard({ onSignOut }: { onSignOut: () => void }) {
             </section>
           </div>
         )}
+
+        {tab === "orders" && <AdminOrders />}
       </div>
     </div>
   );
